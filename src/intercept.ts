@@ -6,7 +6,7 @@
  */
 
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
-import { evaluateWaitGuard } from './limits.ts'
+import { evaluateWaitGuard, type WaitGuardDecision } from './limits.ts'
 import type { SessionWaitLimits } from './session-limits.ts'
 import type { LimitTimeoutSettings } from './shared.ts'
 
@@ -20,20 +20,15 @@ export interface WaitGuardDeps {
   log: (message: string) => void
 }
 
-/** 取调用所属的会话对象, 用作提升记录的键. */
-function sessionOf(exec: ToolExecution): object | undefined {
-  return exec.agent?.session
-}
-
 /**
  * 判定一次调用是否放行.
  * @param exec - 进入策略管线的调用.
  * @param deps - 拦截器依赖.
  * @returns 允许或带理由的拒绝.
  */
-export function decideWaitGuard(exec: ToolExecution, deps: WaitGuardDeps): PreToolDecision {
+export function decideWaitGuard(exec: ToolExecution, deps: WaitGuardDeps): WaitGuardDecision {
   const settings = deps.settings()
-  const session = sessionOf(exec)
+  const session = exec.agent?.session
   const limitMs = deps.sessionLimits.limitOf(session, settings.defaultLimitMs, settings.hardLimitMs)
   const decision = evaluateWaitGuard({
     toolName: exec.name,
@@ -44,7 +39,7 @@ export function decideWaitGuard(exec: ToolExecution, deps: WaitGuardDeps): PreTo
     requireExplicitJobWaitMs: settings.requireExplicitJobWaitMs,
   })
   if (decision.kind === 'deny') {
-    const raised = deps.sessionLimits.grantOf(session) !== undefined
+    const raised = limitMs > settings.defaultLimitMs
     deps.log(
       `denied ${exec.name} (call ${exec.callId}): ${decision.reason} `
       + `[limit=${String(limitMs)}ms, raised=${String(raised)}]`,

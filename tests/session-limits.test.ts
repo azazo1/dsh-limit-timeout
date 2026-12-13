@@ -16,6 +16,7 @@ describe('SessionWaitLimits', () => {
     limits.grant(session, 600_000, '等待构建')
     expect(limits.limitOf(session, 120_000, 1_800_000)).toBe(600_000)
     expect(limits.limitOf(session, 120_000, 300_000)).toBe(300_000)
+    expect(limits.limitOf(session, 700_000, 900_000)).toBe(700_000)
     expect(limits.grantOf(session)?.reason).toBe('等待构建')
   })
 

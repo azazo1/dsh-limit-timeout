@@ -8,13 +8,13 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type {} from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-settings'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { createRequestWaitExtensionTool } from './extension-tool.ts'
-import { createWaitGuardListener } from './intercept.ts'
+import { createWaitGuardListener, decideWaitGuard } from './intercept.ts'
 import { describeWaitBudget } from './limits.ts'
 import { SessionWaitLimits } from './session-limits.ts'
 import { Config as LimitTimeoutConfig, type LimitTimeoutConfig as LimitTimeoutConfigType, validateLimitTimeoutSettings } from './settings.ts'
@@ -46,8 +46,8 @@ export function apply(ctx: Context, config: LimitTimeoutConfigType): void {
     requireExplicitJobWaitMs: config.requireExplicitJobWaitMs.get(),
     suppressRepeatToolReminders: config.suppressRepeatToolReminders.get(),
   })
-  validateLimitTimeoutSettings(readSettings())
   const initial = readSettings()
+  validateLimitTimeoutSettings(initial)
   ctx.logger.info(
     '%s: settings bound (defaultLimitMs=%d ms, hardLimitMs=%d ms, allowEscalation=%s, requireExplicitJobWaitMs=%s)',
     PLUGIN_ID,
@@ -62,30 +62,24 @@ export function apply(ctx: Context, config: LimitTimeoutConfigType): void {
       name: 'limit-timeout:budget',
       order: WAIT_BUDGET_CONTEXT_ORDER,
       text: (context) => {
-        // AssembleContext 的公开声明尚未包含 agent, 运行时与官方 policy 插件
-        // 一致地携带当前会话; 没有会话时 (裸 assemble) 不声明任何事实.
-        const session = (context as { agent?: Agent }).agent?.session
+        const session = context.agent?.session
         const current = readSettings()
-        const raised = sessionLimits.grantOf(session) !== undefined
         const sessionLimitMs = sessionLimits.limitOf(session, current.defaultLimitMs, current.hardLimitMs)
-        return describeWaitBudget({ settings: current, sessionLimitMs, raised })
+        return describeWaitBudget({ settings: current, sessionLimitMs, raised: sessionLimitMs > current.defaultLimitMs })
       },
     })
   })
 
   const log = (message: string): void => { ctx.logger.info('%s: %s', PLUGIN_ID, message) }
 
-  ctx.tools.register(createRequestWaitExtensionTool(ctx, {
-    settings: readSettings,
-    sessionLimits,
-    log,
-  }))
-
-  ctx.on('tools/pre-execute', createWaitGuardListener({
-    settings: readSettings,
-    sessionLimits,
-    log,
-  }))
+  const policy = { settings: readSettings, sessionLimits, log }
+  ctx.tools.register(createRequestWaitExtensionTool(ctx, policy))
+  ctx.on('tools/pre-execute', createWaitGuardListener(policy), { prepend: true })
+  // 下游策略可能提前允许, 或者审批期间配置发生变化. 派发前以最新预算复核.
+  ctx.tools.guard(exec => {
+    const decision = decideWaitGuard(exec, policy)
+    return decision.kind === 'deny' ? decision.reason : undefined
+  })
 
   // 重复工具调用提醒由别的插件在 post-execute 附加, 这里在进入模型请求前按
   // 设置过滤掉, 只影响模型看到的内容, 不改写会话日志.

@@ -42,8 +42,7 @@ export class SessionWaitLimits {
   }
 
   /**
-   * 计算会话当前生效的等待上限: 已批准的提升值 (没有则全局默认值) 与硬天花板
-   * 取小, 这样调低硬天花板可以立即收回既有提升.
+   * 已批准的提升不能降低新的全局默认值, 也不能超过正在生效的硬上限.
    * @param session - 目标会话对象.
    * @param defaultLimitMs - 全局默认允许等待上限.
    * @param hardLimitMs - 硬天花板.
@@ -51,7 +50,7 @@ export class SessionWaitLimits {
    */
   limitOf(session: object | undefined, defaultLimitMs: number, hardLimitMs: number): number {
     const grant = this.grantOf(session)
-    const base = grant === undefined ? defaultLimitMs : grant.limitMs
+    const base = Math.max(defaultLimitMs, grant?.limitMs ?? 0)
     return Math.min(base, hardLimitMs)
   }
 

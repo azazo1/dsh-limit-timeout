@@ -36,18 +36,21 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 }
 
 /**
- * 读取一次调用里的等待请求.
+ * 同时提供两种拼写时按较大值判断, 不能用较小值遮蔽实际等待.
  * @param args - 工具调用的解析后参数.
  * @returns 命中的等待字段与值, 没有则 undefined.
  */
 export function readWaitRequest(args: unknown): WaitRequest | undefined {
   const record = asRecord(args)
   if (record === undefined) return undefined
+  let largest: WaitRequest | undefined
   for (const field of WAIT_ARG_FIELDS) {
     const value = record[field]
-    if (typeof value === 'number' && Number.isFinite(value)) return { field, value }
+    if (typeof value === 'number' && Number.isFinite(value) && (largest === undefined || value > largest.value)) {
+      largest = { field, value }
+    }
   }
-  return undefined
+  return largest
 }
 
 /** 判定一次调用是否占用调用方等待: 后台执行不占用. */
@@ -123,15 +126,13 @@ export function evaluateWaitGuard(input: WaitGuardInput): WaitGuardDecision {
   const record = asRecord(input.args)
   if (record === undefined) return ALLOW
 
-  const request = readWaitRequest(record)
-  if (request === undefined) {
-    if (input.toolName === 'job_output' && record[JOB_WAIT_ARG] === true && input.requireExplicitJobWaitMs) {
-      return { kind: 'deny', reason: implicitWaitReason(input) }
-    }
-    return ALLOW
+  if (input.toolName === 'job_output' && record[JOB_WAIT_ARG] === true && input.requireExplicitJobWaitMs
+    && !Number.isFinite(record.timeout_ms)) {
+    return { kind: 'deny', reason: implicitWaitReason(input) }
   }
   if (!occupiesCaller(input.toolName, record)) return ALLOW
-  if (request.value <= input.limitMs) return ALLOW
+  const request = readWaitRequest(record)
+  if (!request || request.value <= input.limitMs) return ALLOW
   return { kind: 'deny', reason: denyReason(input, request) }
 }
 

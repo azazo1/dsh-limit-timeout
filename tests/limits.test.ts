@@ -92,6 +92,14 @@ describe('evaluateWaitGuard', () => {
     })).toEqual({ kind: 'allow' })
   })
 
+  it('较小的另一种拼写不能遮蔽超限值, 也不能代替严格模式要求的字段', () => {
+    for (const args of [{ timeoutMs: 1, timeout_ms: 200_000 }, { timeoutMs: 1 }]) {
+      expect(evaluateWaitGuard({
+        ...base, toolName: 'job_output', requireExplicitJobWaitMs: true, args: { ...args, wait: true },
+      }).kind).toBe('deny')
+    }
+  })
+
   it('没有等待参数时放行', () => {
     expect(evaluateWaitGuard({ ...base, toolName: 'read', args: { path: '/tmp/a' } })).toEqual({ kind: 'allow' })
     expect(evaluateWaitGuard({ ...base, toolName: 'bash', args: 'not-an-object' })).toEqual({ kind: 'allow' })

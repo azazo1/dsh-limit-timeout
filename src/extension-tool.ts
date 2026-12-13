@@ -55,9 +55,8 @@ async function requestExtension(
   args: RequestWaitExtensionArgs,
   exec: ToolRunContext,
 ): Promise<RequestWaitExtensionValue> {
-  const settings = deps.settings()
   const durationMs = args.durationMs
-  if (!Number.isFinite(durationMs) || durationMs <= 0) {
+  if (!Number.isSafeInteger(durationMs) || durationMs <= 0) {
     throw new Error(`invalid durationMs: expected a positive number of milliseconds, got ${JSON.stringify(durationMs)}`)
   }
   const reason = args.reason.trim()
@@ -69,20 +68,22 @@ async function requestExtension(
     throw new Error('request_wait_extension needs an agent session to route the request to the user')
   }
   const session = agent.session
-  const currentLimitMs = deps.sessionLimits.limitOf(session, settings.defaultLimitMs, settings.hardLimitMs)
-
-  if (!settings.allowEscalation) {
-    throw new Error(
-      `raising the wait limit inside a session is disabled by this deployment (limit stays ${String(currentLimitMs)} ms)`,
-    )
-  }
-  if (durationMs > settings.hardLimitMs) {
-    throw new Error(
-      `requested ${String(durationMs)} ms exceeds the deployment hard ceiling of ${String(settings.hardLimitMs)} ms `
-      + `(${formatDuration(settings.hardLimitMs)}); request at most that value`,
-    )
-  }
-  if (durationMs <= currentLimitMs) {
+  // 审批可能挂起很久. 提交和写入之间不跨 await, 过期批准不产生授权.
+  const validate = (): RequestWaitExtensionValue | undefined => {
+    exec.signal.throwIfAborted()
+    if (agent.session !== session) throw new Error('the original session is no longer active')
+    const settings = deps.settings()
+    const currentLimitMs = deps.sessionLimits.limitOf(session, settings.defaultLimitMs, settings.hardLimitMs)
+    if (!settings.allowEscalation) {
+      throw new Error(`raising the wait limit inside a session is disabled by this deployment (limit stays ${String(currentLimitMs)} ms)`)
+    }
+    if (durationMs > settings.hardLimitMs) {
+      throw new Error(
+        `requested ${String(durationMs)} ms exceeds the deployment hard ceiling of ${String(settings.hardLimitMs)} ms `
+        + `(${formatDuration(settings.hardLimitMs)}); request at most that value`,
+      )
+    }
+    if (durationMs > currentLimitMs) return
     return {
       status: 'already-within-limit',
       sessionLimitMs: currentLimitMs,
@@ -91,6 +92,8 @@ async function requestExtension(
     }
   }
 
+  const initial = validate()
+  if (initial) return initial
   const approval = ctx.get('approval')
   if (approval === undefined) {
     throw new Error('no approval channel is available, so the wait limit cannot be raised')
@@ -107,6 +110,8 @@ async function requestExtension(
 
   switch (outcome) {
     case 'allowed-once': {
+      const current = validate()
+      if (current) return current
       deps.sessionLimits.grant(session, durationMs, reason)
       deps.log(`wait limit of session ${session.id} raised to ${String(durationMs)} ms`)
       return {
@@ -118,7 +123,7 @@ async function requestExtension(
       }
     }
     case 'rejected':
-      throw new Error(`the user rejected raising this session's wait limit to ${String(durationMs)} ms`)
+      throw new Error(`the wait-limit request for ${String(durationMs)} ms was rejected`)
     case 'cancelled':
       throw new Error('the wait-limit request was cancelled before the user answered')
     case 'unavailable':
